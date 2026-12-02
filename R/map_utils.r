@@ -11,9 +11,10 @@ second2str <- function(temps) {
   temps <- temps %% 3600
   minutes <- temps %/% 60
   secondes <- temps %% 60
-  s <- character(0)
+  # stringr >= 1.5 renvoie character(0) si un argument est de longueur nulle
+  s <- ""
   if (jours > 0) {
-    s <- stringr::str_c(jours, "j ")
+    s <- stringr::str_c(s, jours, "j ")
   }
   if (heures > 0) {
     s <- stringr::str_c(s, heures, "h ")
@@ -24,5 +25,5 @@ second2str <- function(temps) {
   if (secondes > 0) {
     s <- stringr::str_c(s, secondes, "s")
   }
-  stringr::str_replace(s, " $", "")
+  stringr::str_trim(s)
 }

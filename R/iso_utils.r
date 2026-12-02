@@ -223,7 +223,7 @@ get_routing <- function(routing, groupe) {
   if (ext=="csv")
     routing$time_table <- data.table::fread(file)
   else
-    routing$time_table <- qs::qread(file, nthreads=4)
+    routing$time_table <- qs2::qs_read(file, nthreads=4)
   
   routing$groupes=groupe
   
@@ -523,7 +523,7 @@ access_on_groupe <- function(groupe, ou_4326, quoi_4326, routing, k, tmax, opp_v
   if(t2d)
   {
     file <- stringr::str_c(dir,"/", groupe, ".rda")
-    qs::qsave(ttm_d, file, preset="fast", nthreads = 4)
+    qs2::qs_save(ttm_d, file, compress_level = 1L, nthreads = 4)
     ttm_d <- data.table(file=file)
   }
   ttm_d
@@ -600,7 +600,7 @@ ttm_fromfile <- function(dir) {
     full.names = TRUE)
   
   access <- rbindlist(
-    purrr::map(files, ~qs::qread(.x, nthreads=8L)), use.names = TRUE, fill = TRUE)
+    purrr::map(files, ~qs2::qs_read(.x, nthreads=8L)), use.names = TRUE, fill = TRUE)
   
   npaires <- sum(access[, .(npaires=npep[[1]]), by=fromId][["npaires"]])
   access[, `:=`(npea=NULL, npep=NULL)]

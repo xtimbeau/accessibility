@@ -24,17 +24,20 @@ r5_ttm <- function(o, d, tmax, routing, dist_only = TRUE)
 {
   o <- o[, .(id=as.character(id),lon,lat)]
   d <- d[, .(id=as.character(id),lon,lat)]
+  # r5r >= 1.0 requires whole numbers: trip duration in minutes, percentiles in 1:99
+  max_trip_duration <- as.integer(ceiling(tmax)) + 1L
+  pct <- as.integer(round(100 * routing$percentiles))
   if(!routing$extended) {
     res <- safe_r5_ttm(
-      r5r_core = routing$core,
+      r5r_network = routing$core,
       origins = o,
       destinations = d,
       mode=routing$mode,
       departure_datetime = routing$departure_datetime,
       max_walk_time = routing$max_walk_time,
-      max_trip_duration = tmax+1,
+      max_trip_duration = max_trip_duration,
       time_window = as.integer(routing$time_window),
-      percentiles = routing$percentile,
+      percentiles = pct,
       walk_speed = routing$walk_speed,
       bike_speed = routing$bike_speed,
       max_rides = routing$max_rides,
@@ -45,13 +48,13 @@ r5_ttm <- function(o, d, tmax, routing, dist_only = TRUE)
       progress=FALSE)
   } else {
     res <- safe_r5_ttm_ext(
-      r5r_core = routing$core,
+      r5r_network = routing$core,
       origins = o,
       destinations = d,
       mode=routing$mode,
       departure_datetime = routing$departure_datetime,
       max_walk_time = routing$max_walk_time,
-      max_trip_duration = tmax+1,
+      max_trip_duration = max_trip_duration,
       time_window = as.integer(routing$time_window),
       breakdown = TRUE,
       walk_speed = routing$walk_speed,
@@ -67,7 +70,9 @@ r5_ttm <- function(o, d, tmax, routing, dist_only = TRUE)
   
   if (is.null(res$error)&&nrow(res$result)>0)
     if(!routing$extended) {
-    res$result[, `:=`(fromId=as.integer(from_id), toId=as.integer(to_id), travel_time=as.integer(travel_time_p50))]
+    # r5r names the column after the percentile; the first one is used
+    pcol <- paste0("travel_time_p", pct[1])
+    res$result[, `:=`(fromId=as.integer(from_id), toId=as.integer(to_id), travel_time=as.integer(get(pcol)))]
     } else {
       res$result <- res$result[, .(access_time = quantile(access_time, routing$percentiles, na.rm=TRUE), 
                                    egress_time = quantile(egress_time, routing$percentiles, na.rm=TRUE),
@@ -106,11 +111,11 @@ r5_di <- function(o, d, tmax, routing, dist_only = FALSE) {
     CJ(o = o$id, d=d$id),
     k=max(1,ceiling(nrow(o)*nrow(d)/routing$max_rows)))
   tt <- Sys.time()
-  res <- map(od, function(od_element) {
+  res <- purrr::map(od, function(od_element) {
     oCJ <- data.table(id=od_element$o)
     dCJ <- data.table(id=od_element$d)
     res <- safe_r5_di(
-      r5r_core = routing$core,
+      r5r_network = routing$core,
       origins = o[oCJ, on="id"],
       destinations = d[dCJ, on="id"],
       mode=routing$mode,
@@ -118,7 +123,8 @@ r5_di <- function(o, d, tmax, routing, dist_only = FALSE) {
       departure_datetime = routing$departure_datetime,
       max_walk_time = routing$max_walk_time,
       max_bike_time = Inf,
-      max_trip_duration = tmax+1,
+      max_trip_duration = as.integer(ceiling(tmax)) + 1L,
+      time_window = as.integer(routing$time_window),
       walk_speed = routing$walk_speed,
       bike_speed = routing$bike_speed,
       max_rides = routing$max_rides,
@@ -133,7 +139,7 @@ r5_di <- function(o, d, tmax, routing, dist_only = FALSE) {
   res$result <- rbindlist(res$result)
   if("geometry"%in%names(res$result))
     res$result <- st_as_sf(res$result)
-  res$error <- compact(res$error)
+  res$error <- purrr::compact(res$error)
   if(length(res$error)==0) res$error <- NULL
   logger::log_debug("calcul de distances ({round(as.numeric(Sys.time()-tt), 2)} s. {nrow(od)} paires)")
   
@@ -151,8 +157,8 @@ r5_di <- function(o, d, tmax, routing, dist_only = FALSE) {
               st_geometry(res$result),
               dfMaxLength = routing$dfMaxLength),
             "MULTIPOINT"))
-        elvts <- data.table(id = pp[,3], h = terra::extract(routing$elevation_data, pp[, 1:2]))
-        setnames(elvts, "h.layer", "h")
+        # le nom de la colonne renvoyée par terra::extract dépend de la version, on prend la première
+        elvts <- data.table(id = pp[,3], h = terra::extract(routing$elevation_data, pp[, 1:2])[[1]])
         elvts[, h:= nafill(h, type="locf")]
         elvts[, dh:= h-shift(h, type="lag", fill=NA), by="id"]
         deniv <- elvts[, .(deniv=sum(dh, na.rm=TRUE), deniv_pos=sum(dh[dh>0], na.rm=TRUE)), by="id"]
@@ -164,7 +170,8 @@ r5_di <- function(o, d, tmax, routing, dist_only = FALSE) {
         resdi[, `:=`(deniv=NA, deniv_pos=NA)]
       }
       setnames(resdi, c("to_id", "from_id"), c("toId", "fromId"))
-      resdi <- resdi[ , .(travel_time = as.integer(sum(total_duration)),
+      # total_duration is repeated on every segment of a trip, so it must not be summed
+      resdi <- resdi[ , .(travel_time = as.integer(first(total_duration)),
                           distance = sum(distance),
                           deniv = sum(deniv),
                           deniv_pos = sum(deniv_pos),
@@ -173,7 +180,9 @@ r5_di <- function(o, d, tmax, routing, dist_only = FALSE) {
       
       res$result <- resdi
     }
-  } else # quand il y a erreur on renvoie une table nulle
+  }
+  # en cas d'erreur ou si aucun itinéraire n'est trouvé, on renvoie une table vide
+  if(!is.null(res$error) || nrow(res$result)==0)
     res$result <- data.table(
       fromId=numeric(),
       toId=numeric(),
@@ -209,11 +218,10 @@ r5_di <- function(o, d, tmax, routing, dist_only = FALSE) {
 #' @param max_rows nombre maximale de lignes passées à detailled_itirenaries
 #' @param n_threads nombre de threads
 #' @param jMem taille mémoire vive, plus le nombre de threads est élevé, plus la mémoire doit être importante
-#' @param quick_setup dans le cas où le core existe déjà, il n'est pas recréer, plus rapide donc, par défaut, FALSE
 #' @param extended retourne plus d'information
 #' @param elevation_tif nom du fichier raster (WGS84) des élévations en mètre, en passant ce paramètre, on calcule le dénivelé positif.
 #'                  elevatr::get_elev_raster est un bon moyen de le générer. Fonctionne même si on n'utilise pas les élévations dans le routing
-#' @param elevation méthode de calcul (NONE, TOBLER, )
+#' @param elevation méthode de calcul (NONE, TOBLER, MINETTI)
 #' @param dfMaxLength longueur en mètre des segments pour la discrétization
 #'
 #' @export
@@ -235,8 +243,7 @@ routing_setup_r5 <- function(path,
                              overwrite = FALSE,
                              n_threads= 4L,
                              max_rows=5000,
-                             jMem = "12G",
-                             quick_setup = FALSE)
+                             jMem = "12G")
 {
   env <- parent.frame()
   path <- glue::glue(path, .envir = env)
@@ -245,25 +252,19 @@ routing_setup_r5 <- function(path,
   assertthat::assert_that(
     all(mode%in%c('TRAM', 'SUBWAY', 'RAIL', 'BUS',
                   'FERRY', 'CABLE_CAR', 'GONDOLA', 'FUNICULAR',
-                  'TRANSIT', 'WALK', 'BICYCLE', 'CAR', 'BICYCLE_RENT', 'CAR_PARK')),
+                  'TRANSIT', 'WALK', 'BICYCLE', 'CAR')),
     msg = "incorrect transport mode")
   
   mode_string <- stringr::str_c(mode, collapse = "&")
   rJava::.jinit(force.init = TRUE, silent=TRUE) #modif du code ci-dessus (MP)
   r5r::stop_r5()
-  #rJava::.jgc(R.gc = TRUE)
   
-  if(quick_setup)
-    core <- quick_setup_r5(data_path = path)
-  else {
-    out <- capture.output(
-      core <- r5r::setup_r5(data_path = path, verbose=FALSE,
-                            elevation=elevation, overwrite = overwrite)
-    )
-  }
+  # build_network réutilise network.dat s'il existe, sauf si overwrite = TRUE
+  core <- suppressMessages(
+    r5r::build_network(data_path = path, verbose=FALSE,
+                       elevation=elevation, overwrite = overwrite)
+  )
   
-  
-  setup <- get_setup_r5(data_path = path)
   mtnt <- lubridate::now()
   type <-  "r5"
   list(
@@ -276,23 +277,22 @@ routing_setup_r5 <- function(path,
     departure_datetime = as.POSIXct(date, format = "%d-%m-%Y %H:%M:%S", tz=Sys.timezone()),
     mode = mode,
     percentiles = percentiles,
-    max_walk_time = max_walk_time,
+    # r5r >= 1.0 refuse les valeurs non entières (sauf Inf pour max_walk_time)
+    max_walk_time = if(is.finite(max_walk_time)) as.integer(max_walk_time) else Inf,
     walk_speed = walk_speed,
     bike_speed = bike_speed,
-    max_rides = max_rides,
-    max_lts = max_lts,
+    max_rides = as.integer(max_rides),
+    max_lts = as.integer(max_lts),
     elevation = elevation,
     elevation_tif = elevation_tif,
     pkg = c("r5r", "rJava"),
     dfMaxLength = dfMaxLength,
     extended = extended,
-    elevation_data = if(is.null(elevation_tif)) NULL else terra::rast(str_c(path, "/", elevation_tif)),
+    elevation_data = if(is.null(elevation_tif)) NULL else terra::rast(stringr::str_c(path, "/", elevation_tif)),
     max_rows = max_rows,
     n_threads = as.integer(n_threads),
     future = TRUE,
     jMem = jMem,
-    r5r_jar = setup$r5r_jar,
-    r5_jar = setup$r5_jar,
     future_routing = function(routing) {
       rout <- routing
       rout$elevation_data <- NULL
@@ -302,98 +302,14 @@ routing_setup_r5 <- function(path,
       rJava::.jinit(silent=TRUE)
       r5r::stop_r5()
       rJava::.jgc(R.gc = TRUE)
-      options(r5r.montecarlo_draws = routing$montecarlo)
-      core <- r5r::setup_r5(data_path = routing$path, verbose=FALSE,
-                            elevation=routing$elevation)
+      core <- suppressMessages(
+        r5r::build_network(data_path = routing$path, verbose=FALSE,
+                           elevation=routing$elevation)
+      )
       out <- routing
       out$core <- core
       if(!is.null(routing$elevation_tif))
-        out$elevation_data <- terra::rast(str_c(routing$path, "/", routing$elevation_tif))
+        out$elevation_data <- terra::rast(stringr::str_c(routing$path, "/", routing$elevation_tif))
       return(out)
     })
-}
-
-#' récupère le setup du système de routing r5
-#'
-#' @param data_path path
-#' @param verbose par défaut, FALSE
-#' @param temp_dir par défaut, FALSE
-#' @param use_elevation par défaut, FALSE
-#' @param overwrite par défaut, FALSE
-#'
-#'
-#' @export
-get_setup_r5 <- function (data_path, verbose = FALSE, temp_dir = FALSE,
-                          use_elevation = FALSE, overwrite = FALSE) {
-  
-  rlang::check_installed("rJava", reason = "rJava est nécessaire pour r5r")
-  rlang::check_installed("r5r", reason = "r5r est nécessaire pour ce calcul")
-  
-  checkmate::assert_directory_exists(data_path)
-  checkmate::assert_logical(verbose)
-  checkmate::assert_logical(temp_dir)
-  checkmate::assert_logical(use_elevation)
-  checkmate::assert_logical(overwrite)
-  rJava::.jinit()
-  data_path <- path.expand(data_path)
-  any_network <- length(grep("network.dat", list.files(data_path))) > 0
-  
-  if (!(any_network)) stop("\nAn network is needed")
-  
-  jars <- list.files(path=file.path(.libPaths()[1], "r5r", "jar")) |>
-    purrr::keep(~ stringr::str_detect(.x,"^r5-[:graph:]*.jar"))
-  jars_date <- stringr::str_extract(jars, pattern="[:digit:]{8}") |> as.numeric()
-  jar <- jars[which.max(jars_date)]
-  jar_file <- file.path(.libPaths()[1], "r5r", "jar", jar)
-  r5r_jar <- file.path(.libPaths()[1], "r5r", "jar", "r5r_0_6_0.jar")
-  dat_file <- file.path(data_path, "network.dat")
-  
-  return(list(r5r_jar = r5r_jar, r5_jar = jar, network = dat_file))
-}
-
-#' setup du système de routing r5
-#'
-#' @param data_path path
-#' @param verbose par défaut, FALSE
-#' @param temp_dir par défaut, FALSE
-#' @param use_elevation par défaut, FALSE
-#' @param overwrite par défaut, FALSE
-#'
-#' @export
-quick_setup_r5 <- function (data_path, verbose = FALSE, temp_dir = FALSE,
-                            elevation = "NONE", overwrite = FALSE) {
-  
-  rlang::check_installed("rJava", reason = "rJava est nécessaire pour r5r")
-  rlang::check_installed("r5r", reason = "r5r est nécessaire pour ce calcul")
-  
-  checkmate::assert_directory_exists(data_path)
-  checkmate::assert_logical(verbose)
-  checkmate::assert_logical(temp_dir)
-  checkmate::assert_logical(use_elevation)
-  checkmate::assert_logical(overwrite)
-  rJave::.jinit()
-  data_path <- path.expand(data_path)
-  
-  any_network <- length(grep("network.dat", list.files(data_path))) > 0
-  if (!(any_network)) stop("\nA network is needed")
-  
-  jars <- list.files(path=file.path(.libPaths()[1], "r5r", "jar")) |>
-    purrr::keep(~ stringr::str_detect(.x,"^r5-[:graph:]*.jar"))
-  jars_date <- stringr::str_extract(jars, pattern="[:digit:]{8}") |> as.numeric()
-  jar <- jars[which.max(jars_date)]
-  jar_file <- file.path(.libPaths()[1], "r5r", "jar", jar)
-  r5r_jar <- file.path(.libPaths()[1], "r5r", "jar", "r5r_0_6_0.jar")
-  .jaddClassPath(path = r5r_jar)
-  .jaddClassPath(path = jar_file)
-  dat_file <- file.path(data_path, "network.dat")
-  if (checkmate::test_file_exists(dat_file) && !overwrite) {
-    r5r_core <- .jnew("org.ipea.r5r.R5RCore", data_path,
-                      verbose)
-    message("\nUsing cached network.dat from ", dat_file)
-  }
-  else {
-    return(NULL)
-  }
-  r5r_core$buildDistanceTables()
-  return(r5r_core)
 }

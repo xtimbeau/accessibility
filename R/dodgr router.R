@@ -283,7 +283,7 @@ routing_setup_dodgr <- function(
       full.names=TRUE)
     file.remove(dodgr_tmp)
     
-    osm_silicate <- qs::qread(osm, nthreads=8L)
+    osm_silicate <- qs2::qs_read(osm, nthreads=8L)
     
     dodgr::dodgr_cache_on()
     
@@ -525,11 +525,11 @@ agr_chemins <- function(chemins, routing, o, d) {
 
 load_streetnet <- function(filename) {
   dodgr_dir <- stringr::str_c(dirname(filename), '/dodgr_files/')
-  qs::qread(filename, nthreads = 8L)
+  qs2::qs_read(filename, nthreads = 8L)
 }
 
 save_streetnet <- function(graph, filename) {
-  qs::qsave(graph, file = filename, nthreads = 8L, preset= "fast")
+  qs2::qs_save(graph, file = filename, nthreads = 8L, preset= "fast")
 }
 
 dgr_save_streetnet <- function (net, filename = NULL) {
@@ -602,7 +602,7 @@ dgr_save_streetnet <- function (net, filename = NULL) {
     junctions = junctions
   )
   
-  qs::qsave(out, filename, nthreads = 4L, preset = "fast")
+  qs2::qs_save(out, filename, nthreads = 4L, preset = "fast")
   invisible(out)
 }
 
@@ -621,7 +621,7 @@ dgr_load_streetnet <- function (filename) {
   }
   
   td <- fs::path_temp ()
-  x <- qs::qread (filename, nthreads = 8L)
+  x <- qs2::qs_read (filename, nthreads = 8L)
   
   hash <- attr (x$graph, "hash")
   hashc <- attr (x$graph_c, "hashc") # hash for contracted graph

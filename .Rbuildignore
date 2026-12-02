@@ -2,3 +2,5 @@
 ^\.Rproj\.user$
 ^\r5_temp_larochelle*
 ^work*
+^r5r-log\.log$
+^tests/testthat/r5r-log\.log$

@@ -8,7 +8,7 @@ Description: The package is a wrapper of a routing system to calculate accessibi
 License: CeCILL-B
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
-RoxygenNote: 7.2.3
+Config/testthat/edition: 3
 Depends:
   data.table,
   sf
@@ -22,7 +22,7 @@ Imports:
   matrixStats,
   progressr,
   purrr,
-  qs,
+  qs2,
   raster,
   rdist,
   rlang,
@@ -33,12 +33,21 @@ Imports:
   tidytransit,
   assertthat,
   terra,
-  r5r (>= 0.7.90000)
+  r5r (>= 2.3.0),
+  rJava,
+  ofce,
+  r3035
+Remotes:
+  ofce/ofce,
+  ofce/r3035
+SystemRequirements: Java JDK 21 (required by r5r >= 2.0)
 Suggests:
   future,
   furrr,
-  rJava,
+  testthat (>= 3.0.0),
+  withr,
   osrm,
   otpr,
   dodgr,
   osmdata
+Config/roxygen2/version: 8.1.2

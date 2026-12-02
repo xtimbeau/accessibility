@@ -130,11 +130,11 @@ iso_accessibilite <- function(
   if (table2disk)
     if (is.null(dir)) {
       dir <- tempdir()
-      purrr::walk(ou_gr, ~file.remove(str_c(dir,"/", .x,".*")))
+      purrr::walk(ou_gr, ~unlink(file.path(dir, stringr::str_c(.x, ".rda"))))
     }
   else
     if (!dir.exists(dir))
-      dir.create(dir)
+      dir.create(dir, recursive = TRUE)
 
   message("...calcul des temps de parcours")
   pb <- progressr::progressor(steps=sum(groupes$Nous))
@@ -142,7 +142,7 @@ iso_accessibilite <- function(
   logger::log_success("future:{future}, {nw} workers")
 
   packages <- c("data.table", "logger", "stringr", 
-                "glue", "raster", "terra", "qs", "dplyr", "tidyr", "tibble",
+                "glue", "raster", "terra", "qs2", "dplyr", "tidyr", "tibble",
                 routing$pkg)
 
   if(routing$future & future) {
@@ -203,7 +203,9 @@ iso_accessibilite <- function(
   }
 
   access_names <- names(access)
-  access <- rbindlist(access, use.names = TRUE, fill = TRUE)
+  # avec ttm_out sans disque, on garde une matrice par groupe
+  if(!ttm_out || table2disk)
+    access <- rbindlist(access, use.names = TRUE, fill = TRUE)
   if(ttm_out)
   {
     message("...finalisation du routing engine")
@@ -211,8 +213,8 @@ iso_accessibilite <- function(
     pl <- future::plan()
     future::plan(pl) # pour reprendre la mémoire
     if(table2disk) {
-      access <- purrr::map(set_names(access$file, access_names),~{
-        tt <- qs::qread(.x, nthreads=4)
+      access <- purrr::map(rlang::set_names(access$file, access_names),~{
+        tt <- qs2::qs_read(.x, nthreads=4)
         if(is.null(tt)) return(NULL)
         # tt[, .(fromId, toId, travel_time)]
         setkey(tt, fromId)
@@ -221,6 +223,12 @@ iso_accessibilite <- function(
       }) |> purrr::compact()
       # if(length(access)>1)
       #   access <- rbindlist(access, use.names = TRUE)
+    } else {
+      access <- purrr::compact(access)
+      purrr::walk(access, ~{
+        setkey(.x, fromId)
+        setindex(.x, toId)
+      })
     }
     
     fromId <- ou_4326[, .(id, lon, lat, x, y, gr)]
@@ -232,31 +240,31 @@ iso_accessibilite <- function(
     if(any(autre_from)) {
       alt_from <- names(access[[1]])[autre_from]
       alt_to <- names(access[[1]])[autre_to]
-      ids <- map(access, ~{
-        from <- .x |> distinct(across(c("fromId", alt_from))) |> 
-          rename(id = fromId, idalt = {{alt_from}})
-        to <- .x |> distinct(across(c("toId", alt_to))) |> 
-          rename(id = toId, idalt =  {{alt_to}})
+      ids <- purrr::map(access, ~{
+        from <- .x |> dplyr::distinct(dplyr::across(c("fromId", alt_from))) |> 
+          dplyr::rename(id = fromId, idalt = {{alt_from}})
+        to <- .x |> dplyr::distinct(dplyr::across(c("toId", alt_to))) |> 
+          dplyr::rename(id = toId, idalt =  {{alt_to}})
         list(from = from, to = to)
       })
       ids <- purrr::transpose(ids)
-      from_alt <- bind_rows(ids$from) |>
-        distinct(id, .keep_all = TRUE) |>
-        arrange(id) |> 
+      from_alt <- dplyr::bind_rows(ids$from) |>
+        dplyr::distinct(id, .keep_all = TRUE) |>
+        dplyr::arrange(id) |> 
         setDT()
-      to_alt <- bind_rows(ids$to) |>
-        distinct(id, .keep_all = TRUE) |> 
-        arrange(id) |> 
+      to_alt <- dplyr::bind_rows(ids$to) |>
+        dplyr::distinct(id, .keep_all = TRUE) |> 
+        dplyr::arrange(id) |> 
         setDT()
-      fromId <- left_join(fromId, from_alt, by="id")
-      toId <- left_join(toId, to_alt, by="id")
+      fromId <- dplyr::left_join(fromId, from_alt, by="id")
+      toId <- dplyr::left_join(toId, to_alt, by="id")
       cols <- setdiff(names(access[[1]]), c("fromIdalt","toIdalt"))
-      access <- map(access, ~{
+      access <- purrr::map(access, ~{
         .x[ , .SD, .SDcols = cols]
       })
     }
     
-    npaires <- sum(map_dbl(access, nrow))
+    npaires <- sum(purrr::map_dbl(access, nrow))
     res <- list(
       type = "dt",
       origin = routing$type,
@@ -277,7 +285,7 @@ iso_accessibilite <- function(
   {
     if(table2disk)
       access <- rbindlist(
-        purrr::map(access$file,~qs::qread(.x, nthreads=4)), use.names = TRUE, fill = TRUE)
+        purrr::map(access$file,~qs2::qs_read(.x, nthreads=4)), use.names = TRUE, fill = TRUE)
 
     npaires <- sum(access[, .(npaires=npep[[1]]), by=fromId][["npaires"]])
     access[, `:=`(npea=NULL, npep=NULL)]
