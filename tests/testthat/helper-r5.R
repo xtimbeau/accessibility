@@ -169,7 +169,7 @@ iso_jobs_from_ttm <- function(time_table, tmax) {
 
 # Compares the jobs reachable within 10 minutes with a direct r5r travel time
 # matrix, for a sample of origins
-iso_exact_check <- function(res, routing, n = 40) {
+iso_exact_check <- function(res, routing, n = 150) {
   quoi <- r5_test_quoi()
   coords <- sf::st_coordinates(quoi)
   dest <- data.table::data.table(

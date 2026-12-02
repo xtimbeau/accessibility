@@ -1,8 +1,10 @@
 # ksplit
+# coupe `data` en k paquets consécutifs, sans recouvrement (k est un nombre de
+# paquets, pas une taille)
 ksplit <- function(data, k) {
-  deb <- seq(from = 1, to = max(1, nrow(data) - 1), by = k)
-  fin <- unique(c(tail(deb, -1), nrow(data)))
-  map(1:length(deb), ~ data |> slice(deb[[.x]]:fin[[.x]]))
+  n <- if (is.null(nrow(data))) length(data) else nrow(data)
+  k <- max(1L, min(as.integer(k), n))
+  split(data, ceiling(seq_len(n) / (n / k)))
 }
 
 #' wrapper pour travel_time_matrix

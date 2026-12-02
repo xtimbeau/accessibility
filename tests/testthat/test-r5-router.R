@@ -198,3 +198,30 @@ test_that("r5_di returns an empty table when r5r fails", {
     c("fromId", "toId", "travel_time", "distance", "deniv", "deniv_pos", "legs")
   )
 })
+
+test_that("ksplit cuts the data into k consecutive chunks without overlap", {
+  od <- data.table::CJ(o = 1:3, d = 4:6)
+
+  for (k in c(1, 2, 4, 9, 20)) {
+    chunks <- ksplit(od, k)
+    expect_length(chunks, min(k, nrow(od)))
+    expect_equal(data.table::rbindlist(chunks), od, ignore_attr = TRUE)
+  }
+  expect_equal(unname(ksplit(1:10, 2)), list(1:5, 6:10))
+})
+
+test_that("r5_di gives the same result when the pairs are routed in batches", {
+  skip_if_no_java21()
+  routing <- r5_test_routing("WALK")
+  pts <- r5_test_points(30)
+  o <- pts[id %in% c(1007L, 1010L, 1021L)]
+  d <- pts[id %in% c(1015L, 1022L, 1024L)]
+
+  single <- r5_di(o, d, 60, routing)$result
+  # 9 pairs in batches of at most 2 rows
+  routing$max_rows <- 2
+  batched <- r5_di(o, d, 60, routing)$result
+
+  expect_gt(nrow(single), 0L)
+  expect_equal(batched[order(fromId, toId)], single[order(fromId, toId)])
+})
