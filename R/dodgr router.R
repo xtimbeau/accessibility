@@ -13,7 +13,11 @@
 #'
 #'
 #'
-download_osmsc <- function(zone, elevation=FALSE, workers = 1, .progress = TRUE) {
+download_osmsc <- function(zone, 
+                           main_roads = FALSE,
+                           elevation=FALSE,
+                           workers = 1, 
+                           .progress = TRUE) {
   
   rlang::check_installed(
     "osmdata", 
@@ -65,22 +69,48 @@ download_osmsc <- function(zone, elevation=FALSE, workers = 1, .progress = TRUE)
     while(length (local_q) > 0) {
       
       opres <- NULL
-      opres <- try ({
-        opq (bbox = local_q[[1]], timeout = 25) |>
-          add_osm_features(features = fts) |>
-          osmdata_sc(quiet = TRUE)
-      })
-      
-      if (class(opres)[1] != "try-error") {
+      if(main_roads) {
+        opres <- try ({
+          opq (bbox = local_q[[1]], timeout = 25,
+               memsize = 1073741824) |>
+            add_osm_feature(
+              key="highway",
+              value = c("motorway", "trunk", "primary", "secondary", "tertiary",
+                        "motorway_link", "trunk_link", "primary_link", 
+                        "secondary_link", "tertiary_link")) |> 
+            add_osm_features(features = fts[-1]) |>
+            osmdata_sc(quiet = TRUE)
+        })  
+      } else {
+        opres <- try ({
+          opq (bbox = local_q[[1]], timeout = 25) |>
+            add_osm_features(features = fts) |>
+            osmdata_sc(quiet = TRUE)
+        })
+      }
+      if (!inherits(opres, "try-error")) {
         logger::log_success("downloaded après {split} split")
         result <- append(result, list (opres))
         local_q <- local_q[-1]
       } else {
+        if(!stringr::str_detect(opres[[1]], "timed out")&
+           !stringr::str_detect(opres[[1]], "[Tt]imeout")) {
+          logger::log_info("erreur non timed out {opres[[1]]} {local_q[[1]]}")
+          next()
+        }
+        d <- geodist::geodist(local_q[[1]][, "min"],local_q[[1]][, "max"])/1000
+        if(d<1)
+        {
+          logger::log_info("d<1km, next")
+          next()
+        }
+        logger::log_info("Timed out split ({split})")
         split <- split + 1
-        logger::log_info("{opres} split ({split})")
         
         bboxnew <- split_bbox(local_q[[1]])
-        queue <- append(bboxnew, local_q[-1])
+        local_q <- append(bboxnew, local_q[-1])
+        
+        logger::log_info("{opres[[1]]}, distance {round(d)} km; split ({split})")
       }
     }
     
@@ -105,9 +135,10 @@ download_osmsc <- function(zone, elevation=FALSE, workers = 1, .progress = TRUE)
   
   time <- tictoc::toc(log = TRUE, quiet = TRUE)
   dtime <- (time$toc - time$tic)
-  cli::cli_alert_success(
-    "OSM silicate téléchargé: {dtime%/%60}m {round(dtime-60*dtime%/%60)}s {signif(lobstr::obj_size(osm)/1024/1024, 3)} Mb")
-  
+  mes <-
+    "OSM silicate téléchargé: {dtime%/%60}m {round(dtime-60*dtime%/%60)}s {signif(lobstr::obj_size(osm)/1024/1024, 3)} Mb"
+  cli::cli_alert_success(mes)
+  logger::log_success(mes)
   return(osm)
 }
 
@@ -247,12 +278,14 @@ routing_setup_dodgr <- function(
     mode%in%c("CAR", "BICYCLE", "WALK", "bicycle", "foot", "goods",
               "hgv", "horse", "moped",
               "motorcar", "motorcycle", "psv",
-              "wheelchair"),
+              "wheelchair", "BICYCLE_NT", "WALK_NT"),
     msg = "incorrect transport mode")
   type <- "dodgr"
   mode <- dplyr::case_when(mode=="CAR"~"motorcar",
                            mode=="BICYCLE"~"bicycle",
-                           mode=="WALK"~"foot")
+                           mode=="WALK"~"foot",
+                           mode=="WALK_NT"~"foot_ntblr",
+                           mode=="BICYCLE_NT"~"bicycle_ntblr")
   
   RcppParallel::setThreadOptions(
     numThreads = as.integer(n_threads))
@@ -756,7 +789,8 @@ dgr_distances_by_com <- function(idINSes, com2com, routeur,
               by=c("COMMUNE"="com")) |> 
     left_join(idINSes |> filter(to) |> count(com, name = "nto"),
               by=c("DCLT"="com")) |> 
-    mutate(n = nfrom*nto)
+    mutate(n = nfrom*nto) |> 
+    drop_na(n)
   
   npaires <- sum(com2com$n, na.rm=TRUE)
   
@@ -825,7 +859,7 @@ dgr_distances_by_com <- function(idINSes, com2com, routeur,
     
     logger::log_info(
       "        {speed_log}")
-    
+    gc(full=TRUE)
     ttm <- ttm |> 
       merge(from |> select(fromId= idINS, COMMUNE), by = "fromId") |> 
       merge(to |> select(toId= idINS, DCLT), by = "toId")
@@ -839,6 +873,10 @@ dgr_distances_by_com <- function(idINSes, com2com, routeur,
       pqt <- ttm[COMMUNE==com, ]
       pqt[, COMMUNE := NULL]
       arrow::write_parquet(pqt,pqtname)})
+    rm(ttm)
+    gc()
+    logger::log_info(
+      "       -> Communes {str_c(.x$COMMUNE, sep = ", ")} écrites")
   })
   
   time <- tictoc::toc(quiet=TRUE)
@@ -894,7 +932,7 @@ dgr_onedistance <- function(routeur, from, to, parallel = TRUE) {
                variable.name="toId",
                value.name = "travel_time",
                variable.factor = FALSE)
-  time[, travel_time := as.integer(travel_time/60)]
+  time[, travel_time := travel_time/60]
   
   dzplus <- dists$dzplus
   dimnames(dzplus) <- list(from$idINS, to$idINS)
@@ -905,10 +943,11 @@ dgr_onedistance <- function(routeur, from, to, parallel = TRUE) {
                  variable.name="toId",
                  value.name = "dzplus",
                  variable.factor = FALSE)
-  
-  return(dist |> 
+  res <- dist |> 
     merge(time, by = c("fromId", "toId")) |> 
-    merge(dzplus, by=c("fromId", "toId")))
+    merge(dzplus, by = c("fromId", "toId"))
+  res[, `:=`(fromId = as.integer(fromId), toId = as.integer(toId))]
+  return(res)
 }
 
 # Full distance par paires ----------------
@@ -1287,7 +1326,8 @@ clusterize_com2com <- function(data, seuil = 20e+6L, method = "complete") {
     np_sep <- n1 * nto1 + n2 * nto2
     np_union <- (n1+n2) * sum(nDCLT[unique(c(com1dclt, com2dclt))])
     np_cross <- n1 * nto2 + n2 * nto1
-    return((np_union-np_sep)/ np_cross)
+    res <- (np_union-np_sep)/ np_cross
+    return(res)
   }
   
   communes <- data |> distinct(COMMUNE) |> pull()
@@ -1298,8 +1338,9 @@ clusterize_com2com <- function(data, seuil = 20e+6L, method = "complete") {
     for(j in 1:(i-1))  
       mm[i,j] <- mm[j,i] <- d_pairique(communes[[i]], communes[[j]]) 
   mm <- as.dist(mm)
-  
-  kk <- map_dfr(1:(n-1), ~data |> 
+  mm[is.na(mm)] <- max(mm, na.rm=TRUE) 
+  kk <- map_dfr(1:(n-1), ~
+                  data |> 
                   mutate(clust  = factoextra::hcut(
                     mm,
                     method = method, 
@@ -1311,10 +1352,11 @@ clusterize_com2com <- function(data, seuil = 20e+6L, method = "complete") {
                   summarize( 
                     k = .x,
                     total_k = sum(n),
-                    min_k = min(ncom*ndclt),
-                    total = sum(nCOMMUNE)*sum(nDCLT),
+                    min_k = min(ncom*ndclt, na.rm = TRUE),
+                    total = sum(nCOMMUNE, na.rm = TRUE)*sum(nDCLT, na.rm = TRUE),
                     ecart_temps = sum((n/total) * (pmin(total, seuil)/pmin(n, seuil))^0.5), 
-                    ecart = total_k/total))
+                    ecart = total_k/total)
+                )
   k <- kk |> filter(ecart_temps==min(ecart_temps)) |> pull(k)
   list(cluster = factoextra::hcut(mm, method = method, k=k)$cluster,
        meta = as.list(kk |> filter(ecart_temps==min(ecart_temps))))
