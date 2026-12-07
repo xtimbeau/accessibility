@@ -7,7 +7,7 @@
 gtfs_decode_routes(routes, map)
 }
 \arguments{
-\item{routes}{character vector of \code{|} separated line ids (or "\link{WALK}")}
+\item{routes}{character vector of \code{|} separated line ids (or \code{WALK})}
 
 \item{map}{table returned by gtfs_recode_routes (or read from route_map.csv)}
 }

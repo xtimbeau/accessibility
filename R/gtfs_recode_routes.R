@@ -15,6 +15,7 @@
 #'
 #' @return the correspondence table (data.table): line_id, feed, route_id (original),
 #'   route_short_name, route_long_name, route_type, agency_id
+#' @export 
 gtfs_recode_routes <- function(
   src,
   dest,
@@ -97,9 +98,10 @@ gtfs_recode_routes <- function(
 
 #' Decode the `routes` string returned by r5r::expanded_travel_time_matrix
 #'
-#' @param routes character vector of `|` separated line ids (or "[WALK]")
+#' @param routes character vector of `|` separated line ids (or `WALK`)
 #' @param map table returned by gtfs_recode_routes (or read from route_map.csv)
 #' @return data.table (row, rank, line_id, feed, route_id, ...) one row per ride
+#' @export
 gtfs_decode_routes <- function(routes, map) {
   library(data.table)
   x <- data.table(row = seq_along(routes), routes = routes)

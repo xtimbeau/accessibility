@@ -63,7 +63,7 @@ choix_jour <- function(directory) {
 #'
 #' @param directory Répertoire du GTFS
 #'
-#' @return
+#' @return une date
 #' @export
 
 plage <- function(directory) {
