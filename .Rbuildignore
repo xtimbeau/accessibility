@@ -4,3 +4,4 @@
 ^work*
 ^r5r-log\.log$
 ^tests/testthat/r5r-log\.log$
+^data/localr5_lines$

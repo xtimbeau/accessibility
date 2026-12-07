@@ -15,6 +15,7 @@ iso_accessibilite(
   pdt = 1L,
   chunk = 2e+07,
   future = FALSE,
+  schedule = 1L,
   out = ifelse(is.finite(resolution), resolution, "raster"),
   ttm_out = FALSE,
   logs = ".",

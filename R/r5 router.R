@@ -17,7 +17,23 @@ safe_r5_ttm <- purrr::safely(r5r::travel_time_matrix)
 #' @inheritParams r5r::travel_time_matrix
 #'
 
-safe_r5_ttm_ext <- purrr::safely(r5r::expanded_travel_time_matrix)
+# messages and stdout from r5r are redirected to logger (debug level)
+quiet_r5_ttm_ext <- function(...) {
+  out <- NULL
+  txt <- utils::capture.output(
+    out <- withCallingHandlers(
+      r5r::expanded_travel_time_matrix(...),
+      message = function(m) {
+        logger::log_debug("r5r: {trimws(conditionMessage(m))}")
+        invokeRestart("muffleMessage")
+      }
+    )
+  )
+  txt <- trimws(txt[nzchar(trimws(txt))])
+  for (l in txt) logger::log_debug("r5r: {l}")
+  out
+}
+safe_r5_ttm_ext <- purrr::safely(quiet_r5_ttm_ext)
 
 
 #' calcul du temps de trajet avec r5
@@ -56,25 +72,33 @@ r5_ttm <- function(o, d, tmax, routing, dist_only = TRUE) {
       progress = FALSE
     )
   } else {
-    res <- safe_r5_ttm_ext(
-      r5r_network = routing$core,
-      origins = o,
-      destinations = d,
-      mode = routing$mode,
-      departure_datetime = routing$departure_datetime,
-      max_walk_time = routing$max_walk_time,
-      max_trip_duration = max_trip_duration,
-      time_window = as.integer(routing$time_window),
-      breakdown = TRUE,
-      walk_speed = routing$walk_speed,
-      bike_speed = routing$bike_speed,
-      max_rides = routing$max_rides,
-      max_lts = routing$max_lts,
-      n_threads = routing$n_threads,
-      draws_per_minute = routing$montecarlo,
-      verbose = FALSE,
-      progress = FALSE
-    )
+    # R5 limits path recording (breakdown = TRUE) to 5000 destinations per call
+    d_chunks <- ksplit(d, k = ceiling(nrow(d) / 5000))
+    res <- purrr::map(d_chunks, function(d_chunk) {
+      safe_r5_ttm_ext(
+        r5r_network = routing$core,
+        origins = o,
+        destinations = d_chunk,
+        mode = routing$mode,
+        departure_datetime = routing$departure_datetime,
+        max_walk_time = routing$max_walk_time,
+        max_trip_duration = max_trip_duration,
+        time_window = as.integer(routing$time_window),
+        breakdown = TRUE,
+        walk_speed = routing$walk_speed,
+        bike_speed = routing$bike_speed,
+        max_rides = routing$max_rides,
+        max_lts = routing$max_lts,
+        n_threads = routing$n_threads,
+        draws_per_minute = routing$montecarlo,
+        verbose = FALSE,
+        progress = FALSE
+      )
+    }) |>
+      purrr::transpose()
+    res$result <- data.table::rbindlist(purrr::compact(res$result))
+    res$error <- purrr::compact(res$error)
+    res$error <- if (length(res$error) == 0) NULL else res$error[[1]]
   }
 
   if (is.null(res$error) && nrow(res$result) > 0) {
@@ -87,6 +111,37 @@ r5_ttm <- function(o, d, tmax, routing, dist_only = TRUE) {
         travel_time = as.integer(get(pcol))
       )]
     } else {
+      # share of draws using each line, per OD pair, e.g. "401:100|132:56".
+      # A line counts once per draw even if boarded twice; walk-only draws
+      # count in the denominator. Computed before the draws are aggregated.
+      res$result[, draw_id := .I]
+      n_draws <- res$result[, .(n = .N), by = c("from_id", "to_id")]
+      transit <- res$result[!is.na(routes) & routes != "[WALK]"]
+      if (nrow(transit) == 0) {
+        # no transit draw at all in this call (j below fails on empty input)
+        lines_od <- data.table(
+          from_id = character(),
+          to_id = character(),
+          lines = character()
+        )
+      } else {
+        rides <- transit[,
+          .(line = unique(strsplit(routes, "|", fixed = TRUE)[[1]])),
+          by = c("draw_id", "from_id", "to_id")
+        ]
+        lines_od <- rides[, .(k = .N), by = c("from_id", "to_id", "line")][
+          n_draws,
+          on = c("from_id", "to_id"),
+          nomatch = NULL
+        ][,
+          pct := pmax(1L, as.integer(round(100 * k / n)))
+        ][
+          order(-pct, line)
+        ][,
+          .(lines = paste0(line, ":", pct, collapse = "|")),
+          by = c("from_id", "to_id")
+        ]
+      }
       res$result <- res$result[,
         .(
           access_time = quantile(
@@ -109,13 +164,17 @@ r5_ttm <- function(o, d, tmax, routing, dist_only = TRUE) {
         toId = as.integer(to_id),
         travel_time = as.integer(travel_time)
       )]
+      res$result[lines_od, on = c("from_id", "to_id"), lines := i.lines]
+      # walk-only pairs have no line
+      res$result[is.na(lines), lines := ""]
     }
   } else {
     logger::log_warn("error r5::travel_time_matrix, matrice vide")
     res$result <- data.table(
       fromId = numeric(),
       toId = numeric(),
-      travel_time = numeric()
+      travel_time = numeric(),
+      lines = character()
     )
   }
   res

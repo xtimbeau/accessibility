@@ -54,6 +54,7 @@ iso_accessibilite <- function(
   pdt = 1L,
   chunk = 20000000,                   # paquet envoyé
   future = FALSE,
+  schedule = 1L, 
   out = ifelse(is.finite(resolution), resolution, "raster"),
   ttm_out = FALSE,
   logs = ".",
@@ -153,7 +154,7 @@ iso_accessibilite <- function(
         1:nw,
         ~ future:::session_uuid()[[1]])
       lt <- logger::log_threshold()
-      splittage <- seq(0,length(ou_gr)-1) %/% ceiling(length(ou_gr)/nw)
+      splittage <- seq(0,length(ou_gr)-1) %/% ceiling(length(ou_gr)/nw/10)
       workable_ous <- split(ou_gr, splittage)
       routing <- routing$future_routing(routing)
       access <- furrr::future_map(workable_ous, function(gs) {
@@ -171,7 +172,8 @@ iso_accessibilite <- function(
         })
       }, .options=furrr::furrr_options(seed=TRUE,
                                        stdout=FALSE ,
-                                       packages=packages)) |>
+                                       packages=packages, 
+                                       scheduling = schedule)) |>
         purrr::flatten()
     }
     else {
@@ -191,7 +193,11 @@ iso_accessibilite <- function(
           rrouting <- get_routing(routing, g)
           access_on_groupe(g, ou_4326, quoi_4326, rrouting, k, tmax, opp_var, ttm_out, pids, dir, t2d=table2disk)
         },
-        .options=furrr::furrr_options(seed=TRUE, stdout=FALSE, packages=packages))
+        .options=furrr::furrr_options(
+          seed=TRUE, 
+          stdout=FALSE, 
+          packages=packages, 
+          scheduling = schedule))
     }}
   else {
     pids <- future:::session_uuid()[[1]]

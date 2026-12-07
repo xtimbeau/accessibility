@@ -4,7 +4,13 @@
 \alias{download_osmsc}
 \title{Télécharge d'OSM pour dodgr en format silicate}
 \usage{
-download_osmsc(zone, elevation = FALSE, workers = 1, .progress = TRUE)
+download_osmsc(
+  zone,
+  main_roads = FALSE,
+  elevation = FALSE,
+  workers = 1,
+  .progress = TRUE
+)
 }
 \arguments{
 \item{zone}{la zone à télécharger, au format sf}
